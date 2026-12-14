@@ -42,31 +42,28 @@ These numbers come from the original training run. The notebook in this repo has
 
 ### The pipeline
 
-```text
- TRAINING  (VDS.ipynb, run once)                              INFERENCE  (app.py, every video)
-
- dataset/{violence,non_violence}/*.mp4                        uploaded file (tempfile)    webcam (local only)
-   1,760 clips (760 V_*, 1,000 NV_*)                                │                           │
-        │                                                           ▼ every 10th frame          ▼ every frame
-        ▼  §4: every 10th frame → RGB → 224×224 JPG                 └─────────────┬─────────────┘
- processed_frames/<class>/<clip>/frame_*.jpg                                      ▼ 224×224
-        │                                                     ResNet50 (same weights, loaded once per
-        ▼  §5: ResNet50 (ImageNet, avg pool, frozen)          server by @st.cache_resource)
- extracted_features/<class>/<clip>.npy   (T × 2048)                               │
-        │                                                                         ▼
-        ▼  §6: pad / uniformly sample to 16 × 2048            last 16 feature vectors (sliding window)
-   stratified 70 / 15 / 15 split (random_state=42)                                │
-        │                                                                         │
-        ▼  BiLSTM training, early stopping on val loss                            ▼
- models/best_lstm.keras ──► Hugging Face model repo ───────►  BiLSTM → P(violence) per window
-        │                   dhruvsharma29/alertvision-bilstm                      │
-        ▼  evaluation.py                                                          ▼ P > threshold (slider, default 0.5)
- evaluation/latest.json                                       "Violent" + middle frame kept as snapshot
-   metrics + confusion matrix + split seed                                        │
-   + checkpoint SHA-256                                                           ▼
-                                                              timestamped snapshots (add_timestamp)
-                                                              email (local only): once per video,
-                                                              or ≥ 30 s apart on webcam
+```mermaid
+flowchart LR
+    subgraph T["Training · VDS.ipynb (run once)"]
+        direction TB
+        D["Dataset<br/>1,760 clips: 760 violent, 1,000 non-violent"] --> F["§4 Frame extraction<br/>every 10th frame · RGB · 224×224"]
+        F --> R1["§5 ResNet50, frozen<br/>2048-d vector per frame"]
+        R1 --> S["§6 16 vectors per clip<br/>uniform sample or zero-pad"]
+        S --> B1["BiLSTM training<br/>70 / 15 / 15 split · early stopping"]
+        B1 --> E["evaluation.py → latest.json<br/>metrics + checkpoint SHA-256"]
+    end
+    HF[("Hugging Face<br/>alertvision-bilstm")]
+    subgraph I["Inference · app.py (every video)"]
+        direction TB
+        U["Upload<br/>every 10th frame"] --> R2["ResNet50, same weights<br/>RGB · 224×224"]
+        W["Webcam, local only<br/>every frame"] --> R2
+        R2 --> Q["Sliding window: last 16 vectors<br/>short video: scored once, zero-padded"]
+        Q --> B2["BiLSTM → P(violence)"]
+        B2 --> O["Above threshold?<br/>Violent + timestamped snapshots"]
+        O --> M["Email alert<br/>local only"]
+    end
+    T -- "best_lstm.keras" --> HF
+    HF -- "hf download" --> I
 ```
 
 ### Three design rules
