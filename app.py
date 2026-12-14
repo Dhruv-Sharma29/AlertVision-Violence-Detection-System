@@ -2,8 +2,8 @@
 AlertVision: Violence Detection System
 
 A real-time violence detection application powered by deep learning.
-Uses a ResNet50 feature extractor with an LSTM classifier trained on the
-RWF-2000 dataset. Provides both file-based video analysis and live webcam
+Uses a ResNet50 feature extractor with a BiLSTM classifier trained on the
+Real Life Violence Situations dataset (Kaggle). Provides both file-based video analysis and live webcam
 monitoring with email alert capabilities.
 
 Built with Streamlit.
@@ -361,7 +361,7 @@ st.sidebar.title("About")
 st.sidebar.info(
     "AlertVision is a deep learning-based violence detection system. "
     "Upload a video for analysis or use your webcam for real-time monitoring. "
-    "The system uses ResNet50 + LSTM trained on the RWF-2000 dataset."
+    "The system uses ResNet50 + BiLSTM trained on the Real Life Violence Situations dataset."
 )
 
 
