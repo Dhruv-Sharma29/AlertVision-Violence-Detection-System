@@ -2,127 +2,184 @@
 
 # AlertVision: Violence Detection System
 
-[![Python](https://img.shields.io/badge/Python-3.9+-3776AB?logo=python&logoColor=white)](https://python.org/) [![TensorFlow](https://img.shields.io/badge/TensorFlow-2.16-FF6F00?logo=tensorflow&logoColor=white)](https://tensorflow.org/) [![Streamlit](https://img.shields.io/badge/Streamlit-1.30+-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/) [![Dataset](https://img.shields.io/badge/Dataset-Real_Life_Violence_Situations-green)](https://www.kaggle.com/datasets/mohamedmustafa/real-life-violence-situations-dataset) [![Model](https://img.shields.io/badge/%F0%9F%A4%97_Model-alertvision--bilstm-yellow)](https://huggingface.co/dhruvsharma29/alertvision-bilstm) [![License](https://img.shields.io/badge/License-Educational-blue)](#license)
+[![CI](https://github.com/Dhruv-Sharma29/AlertVision-Violence-Detection-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Dhruv-Sharma29/AlertVision-Violence-Detection-System/actions/workflows/ci.yml)
+[![Hugging Face Space](https://img.shields.io/badge/%F0%9F%A4%97_Space-Live_demo-blue)](https://huggingface.co/spaces/dhruvsharma29/AlertVision)
+[![Hugging Face Model](https://img.shields.io/badge/%F0%9F%A4%97_Model-alertvision--bilstm-yellow)](https://huggingface.co/dhruvsharma29/alertvision-bilstm)
+[![Code: MIT](https://img.shields.io/badge/Code-MIT-green)](LICENSE)
 
-**A real-time violence detection system powered by deep learning.** <br> AlertVision analyzes video feeds to detect violent activity using a **ResNet50 + BiLSTM** pipeline and sends automated email alerts when incidents are detected.
+**Detects violence in video with a ResNet50 + BiLSTM pipeline, with a Streamlit UI, incident snapshots and email alerts.**
 
-### 🚀 [Live Demo on Hugging Face Spaces](https://huggingface.co/spaces/dhruvsharma29/AlertVision)
+### 🚀 [Try the live demo](https://huggingface.co/spaces/dhruvsharma29/AlertVision)
 
 </div>
 
 ---
 
-<!-- ## Demo <div align="center"> <img src="demo.gif" alt="AlertVision Demo" width="800"/> </div> --- Uncomment this section once demo.gif is added to the repo root. -->
+## Results
+
+Held-out test split of the [Real Life Violence Situations](https://www.kaggle.com/datasets/mohamedmustafa/real-life-violence-situations-dataset) dataset, 264 clips, threshold 0.5:
+
+| Accuracy | Precision | Recall | F1 |
+|:-:|:-:|:-:|:-:|
+| **0.977** | 0.958 | 0.991 | 0.974 |
+
+|  | Predicted non-violent | Predicted violent |
+|:--|:-:|:-:|
+| **Non-violent** (150) | 145 | 5 |
+| **Violent** (114) | 1 | 113 |
+
+**Read these numbers with care:**
+
+- The test set is small: one or two clips move accuracy by about half a point.
+- The split is random per clip. The clips were cut from YouTube videos, so near-duplicates from the same upload may land in both train and test.
+- There is no test on other footage (e.g. fixed CCTV, night-time, crowds). Expect lower accuracy there.
+
+These numbers come from the original training run. The notebook in this repo has its outputs cleared, and re-running it writes them to `evaluation/latest.json`. Full details: [model card](https://huggingface.co/dhruvsharma29/alertvision-bilstm).
+
+---
+
+## Architecture
+
+### The pipeline
+
+```text
+ TRAINING  (VDS.ipynb, run once)                              INFERENCE  (app.py, every video)
+
+ dataset/{violence,non_violence}/*.mp4                        uploaded file (tempfile)    webcam (local only)
+   1,760 clips (760 V_*, 1,000 NV_*)                                │                           │
+        │                                                           ▼ every 10th frame          ▼ every frame
+        ▼  §4: every 10th frame → RGB → 224×224 JPG                 └─────────────┬─────────────┘
+ processed_frames/<class>/<clip>/frame_*.jpg                                      ▼ 224×224
+        │                                                     ResNet50 (same weights, loaded once per
+        ▼  §5: ResNet50 (ImageNet, avg pool, frozen)          server by @st.cache_resource)
+ extracted_features/<class>/<clip>.npy   (T × 2048)                               │
+        │                                                                         ▼
+        ▼  §6: pad / uniformly sample to 16 × 2048            last 16 feature vectors (sliding window)
+   stratified 70 / 15 / 15 split (random_state=42)                                │
+        │                                                                         │
+        ▼  BiLSTM training, early stopping on val loss                            ▼
+ models/best_lstm.keras ──► Hugging Face model repo ───────►  BiLSTM → P(violence) per window
+        │                   dhruvsharma29/alertvision-bilstm                      │
+        ▼  evaluation.py                                                          ▼ P > threshold (slider, default 0.5)
+ evaluation/latest.json                                       "Violent" + middle frame kept as snapshot
+   metrics + confusion matrix + split seed                                        │
+   + checkpoint SHA-256                                                           ▼
+                                                              timestamped snapshots (add_timestamp)
+                                                              email (local only): once per video,
+                                                              or ≥ 30 s apart on webcam
+```
+
+### Three design rules
+
+**Rule 1: freeze the backbone, train only a small head.** ResNet50 stays at its ImageNet weights,
+and only the BiLSTM (about 2.2M parameters) is trained. With 1,760 clips, fine-tuning the 24M-parameter
+ResNet50 would overfit, and features computed once can be reused for every training run. The cost: the
+features only describe what ImageNet taught ResNet50 to see, so the model cannot learn new visual
+cues, only how existing ones change over 16 frames.
+
+**Rule 2: a reported number must point to the checkpoint that produced it.** `evaluation.py`
+refuses to write results without the model file and records its SHA-256, the split seed and the
+threshold in `evaluation/latest.json`. It needs no TensorFlow, so CI tests it on every push
+(`tests/test_evaluation.py`).
+
+**Rule 3: features that need the local machine are optional.** Webcam capture and SMTP are
+blocked on Hugging Face Spaces, so the upload path depends on neither. Email credentials are read
+only from the git-ignored `.streamlit/secrets.toml`; without that file the app still runs, and only
+alerts are unavailable.
+
+### Components
+
+| Component | Responsibility | Where | Notes |
+|:--|:--|:--|:--|
+| Frame extraction | Every 10th frame, RGB, resized to 224×224, saved as JPG | `VDS.ipynb` §4 | Produces `processed_frames/` (git-ignored) |
+| Feature extraction | ResNet50 (ImageNet, `include_top=False`, `pooling="avg"`) → 2048-d per frame | `VDS.ipynb` §5 | Frozen; one `.npy` per clip |
+| Sequence classifier | `Masking` → `Bidirectional(LSTM(128))` → `Dropout(0.5)` → `Dense(64, relu)` → `Dropout(0.3)` → `Dense(1, sigmoid)` | `VDS.ipynb` §6 | Adam 1e-3, batch 32, ≤ 25 epochs, early stopping (patience 5) |
+| Metric export | Accuracy, precision, recall, F1, confusion matrix, bound to the checkpoint hash | `evaluation.py` | Tested in CI without TensorFlow |
+| Model hosting | Public weights and model card | [Hugging Face](https://huggingface.co/dhruvsharma29/alertvision-bilstm) | `best_lstm.keras`, 27 MB |
+| Model loading | Load the BiLSTM (`.h5` first, then `.keras`) and ResNet50 once per server | `app.py` `load_lstm_model`, `load_feature_extractor` | `@st.cache_resource` |
+| Video analysis | Sliding window over an uploaded file; any window above threshold marks the video violent | `app.py` `run_violence_detection` | Keeps up to 3 snapshots (first, middle, last) |
+| Live monitoring | The same window over webcam frames, with a per-frame overlay | `app.py` (webcam tab) | Local only; reads every frame; emails in a background thread, at most once per 30 s |
+| Alerts | Timestamp snapshots, email them through Gmail SMTP (SSL) | `app.py` `add_timestamp`, `send_alert_email`, `load_secrets` | Local only; credentials from `secrets.toml` |
+
+### Data flow for one uploaded video
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant A as Streamlit app
+    participant R as ResNet50 (cached)
+    participant L as BiLSTM (cached)
+    U->>A: upload video
+    A->>A: save to a temp file
+    U->>A: Analyze Video
+    loop every 10th frame
+        A->>R: 224×224 frame
+        R-->>A: 2048-d feature
+        A->>A: push into 16-slot window
+        opt window full
+            A->>L: 16 × 2048 window
+            L-->>A: P(violence)
+            A->>A: above threshold? keep middle frame
+        end
+    end
+    A-->>U: Violent / Non-Violent, confidence, timestamped snapshots
+```
+
+### Where the app differs from training
+
+The test results above measure the notebook pipeline. The app feeds the model slightly differently,
+and its accuracy has not been measured separately:
+
+| | Training (`VDS.ipynb`) | App (`app.py`) | Effect |
+|:--|:--|:--|:--|
+| Colour order into ResNet50 | Frames converted BGR → RGB before `preprocess_input` | Raw OpenCV BGR frames passed to `preprocess_input` | Red and blue channels are swapped relative to training, so features shift; likely the most important gap |
+| Which 16 frames | 16 spread evenly across the whole clip (or zero-padded) | Upload: 16 consecutive sampled frames (about 5 s at 30 fps). Webcam: 16 consecutive raw frames (about 0.5 s) | Upload is close for short clips; the webcam window covers about a tenth of the time the model was trained on |
+| Clip decision | One prediction per clip | "Violent" if **any** window crosses the threshold | More false alarms on long videos than the test set suggests |
+| Frame encoding | Frames saved as JPG and re-read | Frames used directly | Small |
+
+---
 
 ## Features
 
-|Feature|Description|
+| Feature | Description |
 |:--|:--|
-|**Video File Analysis**|Upload video files (MP4, AVI, MOV, MKV) for offline violence detection|
-|**Live Webcam Monitoring**|Real-time detection through live webcam feeds (local deployment only)|
-|**Email Alerts**|Automated notifications with incident snapshots (local deployment only)|
-|**Configurable Sensitivity**|Adjustable detection threshold via a built-in UI slider (0.1 – 0.9)|
-|**Timestamped Snapshots**|Captured frames from detected incidents with burned-in timestamps|
+| **Video file analysis** | Upload MP4, AVI, MOV or MKV files for offline detection |
+| **Live webcam monitoring** | Real-time detection from a webcam (local only) |
+| **Email alerts** | Notifications with incident snapshots (local only) |
+| **Adjustable sensitivity** | Threshold slider from 0.1 to 0.9 |
+| **Timestamped snapshots** | Frames from detected incidents with burned-in timestamps |
 
 > [!NOTE]
-> Live webcam monitoring and email alerts are only available when running locally — Hugging Face Spaces blocks camera access and outbound SMTP ports.
+> Hugging Face Spaces blocks camera access and outbound SMTP, so webcam monitoring and email alerts only work when you run the app locally.
 
 ---
 
-## How It Works
+## Quick start
 
-```mermaid
-graph TD
-    A["Video Input"] -->|Read Frames| B("Frame Sampling<br/>Extract every 10th frame")
-    B --> C{"ResNet50<br/>Feature Extraction"}
-    C -->|2048-dim vectors| D("Sliding Window<br/>16-frame sequences")
-    D --> E{"BiLSTM Classifier"}
-    E -->|Probability Score| F["Results & Alerts"]
-```
-
-1. **Frame Sampling** — Reads every 10th frame from the input video to optimize processing speed.
-2. **Feature Extraction** — Each frame is resized to 224×224 and passed through a pre-trained **ResNet50** (ImageNet, `pooling="avg"`), producing a compressed 2048-dimensional feature vector.
-3. **Sequence Classification** — A sliding window of 16 consecutive feature vectors is fed to the trained **bidirectional LSTM (BiLSTM) classifier**, which analyzes the temporal motion and outputs a violence probability.
-4. **Alerting** — If the probability exceeds the configured threshold, the system flags the sequence, captures incident snapshots, overlays timestamps, and optionally dispatches an email alert.
-
----
-
-## Dataset: Real Life Violence Situations
-
-The model was trained on the [Real Life Violence Situations Dataset](https://www.kaggle.com/datasets/mohamedmustafa/real-life-violence-situations-dataset) (Kaggle).
-
-- **Dataset size:** 2,000 clips (1,000 violent, 1,000 non-violent)
-- **Used for training:** 1,760 clips (760 violent, 1,000 non-violent)
-- **Source:** YouTube videos: real street fights, and everyday non-violent actions (sports, eating, walking, …)
-- **License:** "Data files © Original Authors", which is not an open license
-
-Dataset citation: M. Soliman, M. Kamal, M. Nashed, Y. Mostafa, B. Chawky, D. Khattab, "Violence Recognition from Videos using Deep Learning Techniques", Proc. ICICIS'19, Cairo, pp. 79–84, 2019.
-
-> [!NOTE] The complete training pipeline is available in the [`VDS.ipynb`](VDS.ipynb) notebook, originally trained on Google Colab.
-
----
-
-## Results
-
-From the original training run (the notebook in this repo has its outputs cleared). Held-out test split, 264 clips, threshold 0.5:
-
-| Accuracy | Precision | Recall | F1 |
-|---|---|---|---|
-| 0.977 | 0.958 | 0.991 | 0.974 |
-
-Confusion matrix (rows = true, cols = predicted): non-violent 145 / 5, violent 1 / 113.
-
-The split is a stratified random 70/15/15 split per clip (`random_state=42`). The clips were cut from YouTube videos, so near-duplicates from the same upload may appear in both train and test. A split grouped by source video would be a stricter test. There is also no evaluation on other footage (e.g. CCTV), so expect lower accuracy there. Full details: [model card on Hugging Face](https://huggingface.co/dhruvsharma29/alertvision-bilstm).
-
-Re-running the notebook writes `evaluation/latest.json` (sample count, metrics, confusion matrix, threshold, split seed and checkpoint SHA-256).
-
-The export utility can be tested without TensorFlow using `python -m unittest discover -s tests`.
-
-## Getting Started
-
-### Prerequisites
-
-- Python 3.9+
-- Git
-
-### Installation
-
-**1. Clone the repository**
+Requires Python 3.9+.
 
 ```bash
 git clone https://github.com/Dhruv-Sharma29/AlertVision-Violence-Detection-System.git
 cd AlertVision-Violence-Detection-System
-```
 
-**2. Create a virtual environment**
-
-```bash
 python -m venv venv
-source venv/bin/activate        # macOS/Linux
-# venv\Scripts\activate         # Windows
-```
-
-**3. Install dependencies**
-
-```bash
+source venv/bin/activate          # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-```
 
-**4. Download model weights** from [Hugging Face](https://huggingface.co/dhruvsharma29/alertvision-bilstm) into `models/`.
-
-```bash
+# Model weights (27 MB) from Hugging Face
+pip install -U huggingface_hub
 hf download dhruvsharma29/alertvision-bilstm best_lstm.keras --local-dir models
+
+streamlit run app.py              # opens http://localhost:8501
 ```
 
-### Configure Email Alerts (Optional)
-
-To enable email notifications, create a `secrets.toml` file from the template:
+### Email alerts (optional)
 
 ```bash
 cp .streamlit/secrets.toml.example .streamlit/secrets.toml
 ```
 
-Edit `.streamlit/secrets.toml` with your credentials:
+Then fill in `.streamlit/secrets.toml`:
 
 ```toml
 [email_credentials]
@@ -130,46 +187,76 @@ Edit `.streamlit/secrets.toml` with your credentials:
     SENDER_PASSWORD = "your-gmail-app-password"
 ```
 
-> [!IMPORTANT] You must use a **[Gmail App Password](https://support.google.com/accounts/answer/185833)**, not your standard Gmail password, to allow the application to send emails.
+> [!IMPORTANT]
+> Use a [Gmail App Password](https://support.google.com/accounts/answer/185833), not your normal Gmail password. `secrets.toml` is git-ignored; never commit it.
 
-### Run the Application
+---
+
+## Training and evaluation
+
+The full pipeline is in [`VDS.ipynb`](VDS.ipynb) (§ numbers above refer to its section headings): frame extraction → ResNet50 features → BiLSTM training → evaluation → batch classification of your own videos.
+
+1. Download the [Real Life Violence Situations dataset](https://www.kaggle.com/datasets/mohamedmustafa/real-life-violence-situations-dataset) and place the clips in `dataset/violence/` and `dataset/non_violence/`.
+2. Set `base_path` / `BASE` in the notebook to the repository folder and run all cells.
+3. The training cell saves `models/best_lstm.keras` and writes `evaluation/latest.json`: sample count, metrics, confusion matrix, threshold, split seed and the checkpoint's SHA-256.
+
+The metric export ([`evaluation.py`](evaluation.py)) is tested without TensorFlow, and CI runs the same command:
 
 ```bash
-streamlit run app.py
+python -m unittest discover -s tests
 ```
-
-The application will launch automatically in your browser at `http://localhost:8501`.
 
 ---
 
-## Project Structure
+## Dataset
+
+[Real Life Violence Situations Dataset](https://www.kaggle.com/datasets/mohamedmustafa/real-life-violence-situations-dataset) (Kaggle): 1,000 violent clips (real street fights) and 1,000 non-violent clips (sports, eating, walking, …), collected from YouTube. Training used **760 violent and 1,000 non-violent clips**.
+
+The dataset is published as "Data files © Original Authors", which is not an open license. Its authors ask for this citation:
+
+> M. Soliman, M. Kamal, M. Nashed, Y. Mostafa, B. Chawky, D. Khattab, "Violence Recognition from Videos using Deep Learning Techniques", Proc. 9th International Conference on Intelligent Computing and Information Systems (ICICIS'19), Cairo, pp. 79–84, 2019.
+
+---
+
+## Responsible use
+
+- Built for **education and research**. It is not a production surveillance system.
+- **Every alert needs human review.** Never use the output alone to act against a person.
+- Expect false alarms on contact sports, dancing, hugging and fast camera motion, and test on your own footage before relying on it.
+
+---
+
+## Project structure
 
 ```text
-AlertVision/
-├── app.py                          # Main Streamlit application
-├── VDS.ipynb                       # Training notebook (Google Colab)
-├── requirements.txt                # Python pip dependencies
-├── environment.yml                 # Conda environment definition
-├── models/                         # Trained model weights (not in repo)
-│   └── best_lstm.keras
+AlertVision-Violence-Detection-System/
+├── app.py                        # Streamlit app: upload, webcam, snapshots, email alerts
+├── VDS.ipynb                     # Training and evaluation notebook
+├── evaluation.py                 # Writes evaluation/latest.json (no TensorFlow needed)
+├── tests/
+│   └── test_evaluation.py        # Tests for the metric export
+├── requirements.txt              # pip dependencies
+├── environment.yml               # Conda environment
 ├── .streamlit/
-│   ├── config.toml                 # Streamlit UI theme configuration
-│   └── secrets.toml.example        # Email credential template
-├── .gitignore                      # Ignored files (models, datasets, etc.)
-└── README.md                       # Project documentation
+│   ├── config.toml               # UI theme
+│   └── secrets.toml.example      # Email credential template
+├── .github/workflows/ci.yml      # Runs the tests on every push
+├── models/                       # Weights from Hugging Face (git-ignored)
+└── LICENSE                       # MIT (code)
 ```
 
 ---
 
-## Tech Stack
+## Tech stack
 
-|Component|Technology|
+| Component | Technology |
 |:--|:--|
-|**Frontend UI**|[Streamlit](https://streamlit.io/)|
-|**Feature Extraction**|ResNet50 (TensorFlow / Keras)|
-|**Temporal Classifier**|BiLSTM (TensorFlow / Keras)|
-|**Image Processing**|OpenCV, Pillow|
-|**Training Environment**|Google Colab|
+| **UI** | [Streamlit](https://streamlit.io/) |
+| **Feature extraction** | ResNet50 (TensorFlow / Keras) |
+| **Temporal classifier** | BiLSTM (TensorFlow / Keras) |
+| **Video and images** | OpenCV, Pillow |
+| **Training** | Google Colab, Jupyter |
+| **Hosting** | Hugging Face Spaces (Docker) |
 
 ---
 
@@ -186,4 +273,5 @@ AlertVision/
 
 ## License
 
-This project is for educational and research purposes. The training videos are not openly licensed, so the model weights are for non-commercial research and education only.
+- **Code:** [MIT](LICENSE).
+- **Model weights:** non-commercial research and education only, because the training videos are not openly licensed.
