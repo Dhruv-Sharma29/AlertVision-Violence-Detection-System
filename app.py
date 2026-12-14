@@ -463,7 +463,7 @@ if page == "Real-time Analysis":
                         font-weight: bold;
                         font-family: 'Source Sans Pro', sans-serif;
                     ">
-                        Result: VIOLENCE DETECTED ({confidence*100:.2f}% confidence)
+                        Result: Violent ({confidence*100:.2f}% confidence)
                     </div>
                     """, unsafe_allow_html=True)
 
@@ -509,7 +509,7 @@ if page == "Real-time Analysis":
 
         if st.session_state.analysis_done and st.session_state.snapshots:
             st.divider()
-            st.header("Detected Incident Snapshots")
+            st.subheader("Detected Incident Snapshots")
             snapshot_cols = st.columns(3)
             for i, snap in enumerate(st.session_state.snapshots):
                 with snapshot_cols[i % 3]:
@@ -519,7 +519,11 @@ if page == "Real-time Analysis":
     # Live Webcam
     # --------------------------------------------------------------------------
     elif input_source == "Use Live Webcam":
-        st.info("Click 'Start Webcam' to begin real-time analysis.")
+        st.info(
+            "Click 'Start Webcam' to begin real-time analysis. "
+            "The webcam only works when you run the app locally; "
+            "Hugging Face Spaces blocks camera access."
+        )
 
         start_button = st.button("Start Webcam", key="start_cam")
 
@@ -571,7 +575,7 @@ if page == "Real-time Analysis":
                     confidence = float(preds[0])
 
                     if confidence > st.session_state.violence_threshold:
-                        prediction_text = "VIOLENCE DETECTED"
+                        prediction_text = "Violent"
                         prediction_confidence = confidence
 
                         current_time = time.time()
@@ -620,14 +624,14 @@ if page == "Real-time Analysis":
                                         f"**{', '.join(email_list)}**"
                                     )
                     else:
-                        prediction_text = "NORMAL"
+                        prediction_text = "Non-Violent"
                         prediction_confidence = 1 - confidence
                         alert_status_placeholder.empty()
 
                 # Overlay prediction on frame
                 color = (
                     (0, 0, 255)
-                    if prediction_text == "VIOLENCE DETECTED"
+                    if prediction_text == "Violent"
                     else (0, 255, 0)
                 )
                 text = f"{prediction_text} ({prediction_confidence*100:.1f}%)"
@@ -648,7 +652,7 @@ if page == "Real-time Analysis":
                     frame_np, text, (50, 50),
                     cv2.FONT_HERSHEY_SIMPLEX, 1, color, 2, cv2.LINE_AA,
                 )
-                if prediction_text == "VIOLENCE DETECTED":
+                if prediction_text == "Violent":
                     cv2.rectangle(
                         frame_np, (0, 0),
                         (frame_np.shape[1], frame_np.shape[0]),
