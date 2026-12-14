@@ -112,7 +112,7 @@ def run_violence_detection(video_path):
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             frame_buffer.append(Image.fromarray(rgb_frame))
 
-            resized = cv2.resize(frame, IMG_SIZE)
+            resized = cv2.resize(rgb_frame, IMG_SIZE)  # RGB, as in training
             preproc = preprocess_input(resized)
 
             features = feature_extractor.predict(
@@ -139,6 +139,19 @@ def run_violence_detection(video_path):
             frame_count += 1
 
         cap.release()
+
+        # A short video (fewer than SEQ_LEN sampled frames) never fills the window.
+        # Score it once, zero-padded at the end, the same way training clips were.
+        if 0 < len(feature_queue) < SEQ_LEN:
+            padded = np.zeros((1, SEQ_LEN, len(feature_queue[0])), dtype=np.float32)
+            padded[0, : len(feature_queue)] = np.array(feature_queue)
+            confidence = float(model.predict(padded, verbose=0)[0][0])
+            if confidence > st.session_state.violence_threshold:
+                final_prediction = "Violent"
+                snapshots.append(frame_buffer[len(frame_buffer) // 2])
+                max_confidence = confidence
+            else:
+                max_confidence = 1 - confidence
 
         # Attach timestamps to snapshots for violent detections
         timestamped_snapshots = []
@@ -540,7 +553,7 @@ if page == "Real-time Analysis":
 
                 rgb_frame = cv2.cvtColor(frame_np, cv2.COLOR_BGR2RGB)
                 frame_buffer.append(Image.fromarray(rgb_frame))
-                resized = cv2.resize(frame_np, IMG_SIZE)
+                resized = cv2.resize(rgb_frame, IMG_SIZE)  # RGB, as in training
                 preproc = preprocess_input(resized)
                 features = feature_extractor.predict(
                     np.expand_dims(preproc, axis=0), verbose=0

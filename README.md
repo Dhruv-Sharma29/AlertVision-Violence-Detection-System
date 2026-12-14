@@ -127,12 +127,16 @@ sequenceDiagram
 
 ### Where the app differs from training
 
-The test results above measure the notebook pipeline. The app feeds the model slightly differently,
-and its accuracy has not been measured separately:
+The test results above measure the notebook pipeline. Two differences in how the app fed the model
+are now fixed. On 60 dataset clips (30 per class), app.py's own `run_violence_detection` went from
+40/60 correct (it missed 20 of 30 violent clips) to 59/60, matching the notebook pipeline on the same
+clips. The clips were drawn from the whole dataset, so this is a check that the app and the notebook
+agree, not a new accuracy figure. Every difference, fixed or not:
 
 | | Training (`VDS.ipynb`) | App (`app.py`) | Effect |
 |:--|:--|:--|:--|
-| Colour order into ResNet50 | Frames converted BGR → RGB before `preprocess_input` | Raw OpenCV BGR frames passed to `preprocess_input` | Red and blue channels are swapped relative to training, so features shift; likely the most important gap |
+| Short videos (fewer than 16 sampled frames, about 5 s at 30 fps) | Zero-padded to 16 and scored | **Fixed:** scored once, zero-padded. Before, the window never filled and the app answered "Non-Violent" without running the model | Most clips in the dataset are this short |
+| Colour order into ResNet50 | Frames converted BGR → RGB before `preprocess_input` | **Fixed:** RGB. Before, raw OpenCV BGR frames were passed | Alone, BGR cost 3 of 60 clips |
 | Which 16 frames | 16 spread evenly across the whole clip (or zero-padded) | Upload: 16 consecutive sampled frames (about 5 s at 30 fps). Webcam: 16 consecutive raw frames (about 0.5 s) | Upload is close for short clips; the webcam window covers about a tenth of the time the model was trained on |
 | Clip decision | One prediction per clip | "Violent" if **any** window crosses the threshold | More false alarms on long videos than the test set suggests |
 | Frame encoding | Frames saved as JPG and re-read | Frames used directly | Small |
